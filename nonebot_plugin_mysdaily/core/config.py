@@ -18,7 +18,16 @@ _log = logging.getLogger(__name__)
 # 已提醒过的回退目录，避免每次调用都刷日志
 _WARNED_FALLBACK: set[str] = set()
 
-SENSITIVE_ACCOUNT_FIELDS = ("cookie", "stuid", "stoken", "mid")
+SENSITIVE_ACCOUNT_FIELDS = (
+    "cookie",
+    "stuid",
+    "stoken",
+    "mid",
+    "ltoken",
+    "cookie_token",
+    "ltoken_v2",
+    "cookie_token_v2",
+)
 SUPPORTED_CLOUD_GAME_KEYS = ("genshin", "zzz")
 
 DEFAULT_DEVICE_PRESETS: list[dict[str, str]] = [

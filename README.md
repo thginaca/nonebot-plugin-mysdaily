@@ -518,19 +518,36 @@ captcha:
 
 ## 配置文件结构
 
+默认放在插件目录：
+
 ```
 nonebot_plugin_mysdaily/
-├── config.yaml              # 账号、任务开关、调度、推送等配置
+├── config.yaml              # 账号、任务开关、调度、推送等配置（不含凭证）
 ├── data/
-│   └── credentials.yaml    # 登录凭证（敏感，勿提交仓库）
+│   └── credentials.yaml    # 登录凭证（敏感，权限 600，勿提交仓库）
 └── logs/
-    └── mysdaily.log       # 运行日志
+    └── mysdaily.log        # 运行日志
+```
+
+推荐把配置和凭证统一放到插件目录外，迁移时只需拷贝一个目录：
+
+```
+<bot目录>/data/mysdaily/
+├── config.yaml
+├── data/credentials.yaml
+└── logs/mysdaily.log
+```
+
+在 `.env` 中指定：
+
+```ini
+MYSDAILY_CONFIG_PATH=/home/ubuntu/mybot/my_bot/data/mysdaily/config.yaml
 ```
 
 - `config.yaml` 首次启动时自动从 `config.example.yaml` 复制生成
-- `data/credentials.yaml` 存储登录凭证和云游戏 Token
+- `data/credentials.yaml` 存储登录凭证和云游戏 Token，权限自动收紧到 600
+- `config.yaml` 只保存公开配置，**不包含** cookie/stoken 等凭证
 - `logs/mysdaily.log` 记录每次签到的详细输出
-- `.env` 中的 `MYSDAILY_CONFIG_PATH` 可以指定配置文件位置
 
 ## 常用设置
 
@@ -566,11 +583,15 @@ schedule:
 
 ### 扫码登录后凭证保存在哪里？
 
-默认保存在 `nonebot_plugin_mysdaily/data/credentials.yaml`。普通设置保存在 `config.yaml`。
+保存在配置文件同级的 `data/credentials.yaml`，文件权限为 600；`config.yaml` 只保存普通设置。
 
 ### 为什么 `config.yaml` 里看不到 cookie？
 
-登录凭证会单独保存到 `data/credentials.yaml`，避免普通配置文件里直接暴露敏感信息。
+登录凭证会单独保存到 `data/credentials.yaml`，避免日常编辑或分享 `config.yaml` 时泄露账号。
+
+### 怎么备份/迁移？
+
+如果使用推荐的外部目录布局，直接拷贝 `<bot目录>/data/mysdaily/` 整个目录即可，里面同时包含配置、凭证和日志。
 
 ### 扫码登录没收到二维码？
 
