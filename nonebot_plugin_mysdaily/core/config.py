@@ -619,7 +619,9 @@ def merge_account_cloud_game_credentials(account: dict[str, Any], saved: dict[st
     if not isinstance(cloud_games, dict):
         cloud_games = {}
         account["cloud_games"] = cloud_games
-    cloud_games["tokens"] = saved_tokens
+    existing_tokens = normalize_cloud_game_tokens(cloud_games.get("tokens", {}))
+    # 凭证文件缺省时保留配置里已有的 token，避免切回分离存储时丢失
+    cloud_games["tokens"] = saved_tokens or existing_tokens
 
 
 def credentials_path(config_path: str | pathlib.Path, config: dict[str, Any]) -> pathlib.Path:
