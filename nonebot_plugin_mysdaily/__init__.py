@@ -31,10 +31,10 @@ __plugin_meta__ = PluginMetadata(
         "  /myq run [序号|别名|游戏]      执行签到（不填则我的全部账号）\n"
         "  /myq status [QQ号] | st       查看账号与今日签到状态\n"
         "  /myq login [别名]             扫码绑定米游社账号\n"
-        "  /myq delete [序号|别名] | del  解绑账号（会二次确认）\n"
+        "  /myq delete [序号|QQ号|UID|别名] | del  解绑账号（Bot 主显示全员，二次确认）\n"
         "  /myq toggle <game|cloud|bbs> <on|off>\n"
         "  /myq reload                   重载配置与定时任务\n"
-        "Bot 主：/myq runall、/myq statusall、/myq deleteall"
+        "Bot 主：/myq runall"
     ),
     type="application",
     homepage="https://github.com/thginaca/nonebot-plugin-mysdaily",

@@ -10,12 +10,10 @@
     /myq run [账号|游戏]       执行签到（不填则我的全部账号）
     /myq status [QQ号]        查看账号与今日签到状态（Bot 主自动看全体）
     /myq login [别名]         扫码登录绑定米游社
-    /myq delete [序号|别名]    解绑账号（会二次确认；不带参数则列出账号供选择）
+    /myq delete [序号|QQ号|UID|别名] 解绑账号（Bot 主自动显示全员；二次确认）
     /myq toggle <game|cloud|bbs> <on|off>
     /myq reload               重载配置与定时任务
     /myq runall               [Bot主] 一键执行全体签到
-    /myq statusall [QQ号]     [Bot主] 查看所有人/指定QQ账号状态
-    /myq deleteall <序号|QQ号|UID> [Bot主] 删除任意账号
 """
 
 from __future__ import annotations
@@ -75,8 +73,6 @@ SUBCOMMAND_ALIASES: dict[str, str] = {
     "reload": "reload",
     "help": "help", "?": "help", "？": "help",
     "runall": "runall",
-    "statusall": "statusall",
-    "deleteall": "deleteall",
 }
 
 GAME_ALIASES: dict[str, str] = {
@@ -131,11 +127,16 @@ def _account_label(account: dict[str, Any]) -> str:
     return f"{name}（UID {uid}）" if uid else name
 
 
-def _account_menu(accounts: list[dict[str, Any]]) -> str:
-    return "\n".join(
-        f"{index}. {_account_label(account)}"
-        for index, account in enumerate(accounts, start=1)
-    )
+def _account_menu(accounts: list[dict[str, Any]], show_qq: bool = False) -> str:
+    lines = []
+    for index, account in enumerate(accounts, start=1):
+        label = _account_label(account)
+        if show_qq:
+            qq = str(account.get("qq_user_id") or "")
+            if qq:
+                label = f"{qq}/{label}"
+        lines.append(f"{index}. {label}")
+    return "\n".join(lines)
 
 
 def _match_game(token: str, config: dict[str, Any], qq_user_id: str) -> Optional[str]:
@@ -223,8 +224,11 @@ def _help_text(command: str) -> str:
         f"  /{command} help | ?                     Show all commands\n"
         f"  /{command} login [alias]                Bind a miHoYo account via QR (default: main)\n"
         f"  /{command} status [QQ] | st             Accounts + today's live checkin status\n"
+        f"                                         (Bot admin sees all accounts)\n"
         f"  /{command} run [account] [options]      Run checkin for my accounts\n"
-        f"  /{command} delete [index|alias] | del   Unbind an account (confirmation required)\n"
+        f"  /{command} delete [index|QQ|UID|alias] | del\n"
+        f"                                         Unbind an account (Bot admin sees all,\n"
+        f"                                         global index/QQ/UID accepted; confirm required)\n"
         f"  /{command} toggle <game|cloud|bbs> <on|off>\n"
         f"  /{command} reload                       Reload config and reschedule daily job\n"
         "\n[run options]\n"
@@ -234,8 +238,6 @@ def _help_text(command: str) -> str:
         f"  --game <name>  Only a specific game: {GAME_NAMES}\n"
         "\n[Bot admin only]\n"
         f"  /{command} runall                       Run checkin for every account\n"
-        f"  /{command} statusall [QQ]               Show all accounts (status does this for admin too)\n"
-        f"  /{command} deleteall <index|QQ|UID>     Delete any account (confirmation required)\n"
     )
 
 
@@ -409,7 +411,7 @@ def _format_game_status(games: dict[str, Any], error: str) -> list[str]:
 async def _handle_status(bot: Bot, event: MessageEvent, args: list[str]) -> None:
     """查看账号与实时签到状态。
 
-    Bot 主自动查看全体账号（等同于 statusall），普通用户只看自己的账号。
+    Bot 主自动查看全体账号，普通用户只看自己的账号。
     """
     runtime = get_runtime()
     config = runtime.load_config()
@@ -512,78 +514,38 @@ async def _handle_status(bot: Bot, event: MessageEvent, args: list[str]) -> None
     await bot.send(event, "\n".join(lines))
 
 
-async def _handle_statusall(bot: Bot, event: MessageEvent, args: list[str]) -> None:
-    """Bot 主专用：与 status 等价（status 对 Bot 主也会显示全体账号）。"""
-    await _handle_status(bot, event, args)
-
-
-async def _handle_deleteall(bot: Bot, event: MessageEvent, args: list[str]) -> None:
-    """Bot 主专用：删除任意账号（按全局序号 / QQ号 / UID / 子账号名）。"""
-    if not args:
-        await bot.send(event, "用法: deleteall <序号|QQ号|UID|子账号名>\n先用 statusall 查看全局序号")
-        return
-    runtime = get_runtime()
-    config = runtime.load_config()
-    accounts = config.get("accounts", [])
+def _resolve_admin_account(config: dict[str, Any], key: str) -> dict[str, Any]:
+    """Bot 主删除账号：支持全局序号 / UID / QQ号 / 别名。"""
+    accounts = list(config.get("accounts", []))
     if not accounts:
-        await bot.send(event, "当前没有任何账号")
-        return
-    key = args[0].strip()
-    target = None
-    # 1. 全局序号（statusall 显示的序号）
-    if key.isdigit():
-        idx = int(key)
-        if 1 <= idx <= len(accounts):
-            target = accounts[idx - 1]
-    # 2. UID
-    if target is None:
-        for acc in accounts:
-            if str(acc.get("stuid") or "") == key:
-                target = acc
-                break
-    # 3. QQ 号（删除该 QQ 的第一个账号，提示用序号精确删）
-    if target is None:
-        matched = [a for a in accounts if str(a.get("qq_user_id") or "") == key]
+        raise ValueError("当前没有任何账号")
+    text = key.strip()
+    if text.isdigit():
+        index = int(text)
+        if 1 <= index <= len(accounts):
+            return accounts[index - 1]
+        for account in accounts:
+            if str(account.get("stuid") or "") == text:
+                return account
+        matched = [a for a in accounts if str(a.get("qq_user_id") or "") == text]
         if len(matched) == 1:
-            target = matched[0]
-        elif len(matched) > 1:
-            qq_idx_start = accounts.index(matched[0]) + 1
-            names = [m.get("name", "") for m in matched]
-            await bot.send(
-                event,
-                f"QQ {key} 绑定了多个账号: {', '.join(names)}\n"
-                f"请用全局序号精确删除（statusall 中第 {qq_idx_start}~{qq_idx_start + len(matched) - 1} 个）",
-            )
-            return
-    # 4. 子账号名（全局唯一时直接删，多个同名时提示用序号）
-    if target is None:
-        matched = [a for a in accounts if a.get("name") == key]
-        if len(matched) == 1:
-            target = matched[0]
-        elif len(matched) > 1:
-            idxs = [accounts.index(m) + 1 for m in matched]
-            qqs = [str(m.get("qq_user_id") or "") for m in matched]
-            await bot.send(
-                event,
-                f"存在 {len(matched)} 个名为「{key}」的账号（分属 QQ: {', '.join(qqs)}）\n"
-                f"请用全局序号精确删除: {idxs}",
-            )
-            return
-    if target is None:
-        await bot.send(event, f"未找到账号: {key}")
-        return
+            return matched[0]
+        if len(matched) > 1:
+            idxs = [accounts.index(item) + 1 for item in matched]
+            raise ValueError(f"QQ {text} 绑定了多个账号，请用全局序号：{idxs}")
+        raise ValueError(f"未找到账号：{text}")
 
-    name = target.get("name", "")
-    uid = target.get("stuid", "")
-    qq = target.get("qq_user_id", "")
-    _set_pending(
-        event, action="deleteall", stage="confirm", name=name, uid=uid, qq=qq
-    )
-    await bot.send(
-        event,
-        f"确认删除账号「{name}」(UID: {uid}, QQ: {qq})？\n"
-        "回复「确认」删除，回复「取消」退出",
-    )
+    matched = [a for a in accounts if str(a.get("name") or "") == text]
+    if len(matched) == 1:
+        return matched[0]
+    if len(matched) > 1:
+        idxs = [accounts.index(item) + 1 for item in matched]
+        qqs = [str(item.get("qq_user_id") or "") for item in matched]
+        raise ValueError(
+            f"存在 {len(matched)} 个名为「{text}」的账号"
+            f"（QQ: {', '.join(qqs)}），请用全局序号：{idxs}"
+        )
+    raise ValueError(f"未找到账号：{text}")
 
 
 async def _handle_runall(bot: Bot, event: MessageEvent) -> None:
@@ -772,13 +734,30 @@ async def _handle_reload(bot: Bot, event: MessageEvent) -> None:
 
 
 async def _handle_delete(bot: Bot, event: MessageEvent, args: list[str]) -> None:
-    """删除当前 QQ 绑定的账号：不带参数先列出来选，指定后要求二次确认。"""
+    """解绑账号。
+
+    Bot 主自动展示全体账号（带 QQ 号），普通用户只显示自己的账号；
+    不带参数时列出账号供选择，指定后必须二次确认。
+    """
     runtime = get_runtime()
-    qq_user_id = str(event.user_id)
     config = runtime.load_config()
-    accounts = _user_accounts(config, qq_user_id)
+    qq_user_id = str(event.user_id)
+    is_admin = await SUPERUSER(bot, event)
+
+    if is_admin:
+        accounts = list(config.get("accounts", []))
+        header = f"【全体账号】共 {len(accounts)} 个"
+    else:
+        accounts = _user_accounts(config, qq_user_id)
+        header = f"你的账号（{len(accounts)} 个）"
+
     if not accounts:
-        await bot.send(event, f"你还没有绑定账号，先发送 /{plugin_config_command()} login")
+        if is_admin:
+            await bot.send(event, "当前没有任何账号")
+        else:
+            await bot.send(
+                event, f"你还没有绑定账号，先发送 /{plugin_config_command()} login"
+            )
         return
 
     key = args[0].strip() if args else ""
@@ -788,18 +767,28 @@ async def _handle_delete(bot: Bot, event: MessageEvent, args: list[str]) -> None
         return
 
     if not key:
-        _set_pending(event, action="delete", stage="select")
+        _set_pending(event, action="delete", stage="select", admin=is_admin)
         await bot.send(
             event,
-            "请选择要删除的账号（回复序号，回复「取消」退出）：\n"
-            f"{_account_menu(accounts)}",
+            f"{header}\n请选择要删除的账号（回复序号，回复「取消」退出）：\n"
+            f"{_account_menu(accounts, show_qq=is_admin)}",
         )
         return
 
+    if _normalize(key) in ALL_WORDS:
+        await bot.send(event, "删除需要指定具体账号，不能是 all")
+        return
+
     try:
-        account = _resolve_account(config, qq_user_id, key)
+        if is_admin:
+            account = _resolve_admin_account(config, key)
+        else:
+            account = _resolve_account(config, qq_user_id, key)
     except ValueError as exc:
-        await bot.send(event, f"{exc}\n你的账号：\n{_account_menu(accounts)}")
+        await bot.send(
+            event,
+            f"{exc}\n{header}：\n{_account_menu(accounts, show_qq=is_admin)}",
+        )
         return
     if account is None:
         await bot.send(event, "删除需要指定具体账号，不能是 all")
@@ -809,20 +798,25 @@ async def _handle_delete(bot: Bot, event: MessageEvent, args: list[str]) -> None
         event,
         action="delete",
         stage="confirm",
+        admin=is_admin,
         name=str(account.get("name") or ""),
         uid=str(account.get("stuid") or ""),
+        qq=str(account.get("qq_user_id") or ""),
     )
+    label = _account_label(account)
+    if is_admin:
+        label += f" · QQ {account.get('qq_user_id') or ''}"
     await bot.send(
         event,
-        f"确认删除账号「{_account_label(account)}」？\n"
+        f"确认删除账号「{label}」？\n"
         "回复「确认」删除，回复「取消」退出",
     )
 
 
 async def _pending_handler(bot: Bot, event: MessageEvent) -> None:
-    """处理危险操作的交互式选择/确认，只消费明确匹配的回复。"""
+    """处理删除操作的交互式选择/确认，只消费明确匹配的回复。"""
     state = _take_pending(event)
-    if not state or state.get("action") not in ("delete", "deleteall"):
+    if not state or state.get("action") != "delete":
         return
 
     text = _normalize(event.get_plaintext())
@@ -833,71 +827,63 @@ async def _pending_handler(bot: Bot, event: MessageEvent) -> None:
 
     runtime = get_runtime()
     qq_user_id = str(event.user_id)
+    is_admin = bool(state.get("admin"))
     confirm_words = ("确认", "确定", "删除", "确认删除", "yes", "y", "ok")
-
-    if state.get("action") == "deleteall":
-        if state.get("stage") != "confirm" or text not in confirm_words:
-            return
-        _clear_pending(event)
-        if not await SUPERUSER(bot, event):
-            await bot.send(event, "⚠️ 该指令仅限 Bot 主人使用")
-            return
-        config = runtime.load_config()
-        name = str(state.get("name") or "")
-        uid = str(state.get("uid") or "")
-        qq = str(state.get("qq") or "")
-        target = next(
-            (
-                acc for acc in config.get("accounts", [])
-                if (uid and str(acc.get("stuid") or "") == uid)
-                or (not uid and str(acc.get("name") or "") == name
-                    and str(acc.get("qq_user_id") or "") == qq)
-            ),
-            None,
-        )
-        if target is None:
-            await bot.send(event, "账号已不存在，可能已被删除")
-            return
-        delete_account(config, target)
-        save_config(runtime.config_path, config)
-        await bot.send(event, f"✅ 已删除账号「{name}」(UID: {uid}, QQ: {qq})")
-        return
 
     if state.get("stage") == "select":
         match = re.fullmatch(r"第?(\d+)[个号]?", text)
         if not match:
             return
-        accounts = _user_accounts(runtime.load_config(), qq_user_id)
+        config = runtime.load_config()
+        accounts = (
+            list(config.get("accounts", []))
+            if is_admin
+            else _user_accounts(config, qq_user_id)
+        )
         index = int(match.group(1))
         if not 1 <= index <= len(accounts):
-            await bot.send(event, f"序号超出范围，你共绑定 {len(accounts)} 个账号")
+            scope = "全体" if is_admin else "你"
+            await bot.send(event, f"序号超出范围，{scope}共 {len(accounts)} 个账号")
             return
         account = accounts[index - 1]
         _set_pending(
             event,
             action="delete",
             stage="confirm",
+            admin=is_admin,
             name=str(account.get("name") or ""),
             uid=str(account.get("stuid") or ""),
+            qq=str(account.get("qq_user_id") or ""),
         )
+        label = _account_label(account)
+        if is_admin:
+            label += f" · QQ {account.get('qq_user_id') or ''}"
         await bot.send(
             event,
-            f"确认删除账号「{_account_label(account)}」？\n"
+            f"确认删除账号「{label}」？\n"
             "回复「确认」删除，回复「取消」退出",
         )
         return
 
     if state.get("stage") == "confirm":
-        if text not in ("确认", "确定", "删除", "确认删除", "yes", "y", "ok"):
+        if text not in confirm_words:
             return
         config = runtime.load_config()
         name = str(state.get("name") or "")
         uid = str(state.get("uid") or "")
+        qq = str(state.get("qq") or "")
+        pool = (
+            list(config.get("accounts", []))
+            if is_admin
+            else _user_accounts(config, qq_user_id)
+        )
         target = next(
             (
-                acc for acc in _user_accounts(config, qq_user_id)
-                if str(acc.get("stuid") or "") == uid
-                and str(acc.get("name") or "") == name
+                acc for acc in pool
+                if (uid and str(acc.get("stuid") or "") == uid)
+                or (not uid
+                    and str(acc.get("name") or "") == name
+                    and str(acc.get("qq_user_id") or "") == qq)
             ),
             None,
         )
@@ -907,7 +893,8 @@ async def _pending_handler(bot: Bot, event: MessageEvent) -> None:
             return
         delete_account(config, target)
         save_config(runtime.config_path, config)
-        await bot.send(event, f"✅ 已删除账号「{name}」(UID: {uid})")
+        suffix = f", QQ: {qq}" if is_admin else ""
+        await bot.send(event, f"✅ 已删除账号「{name}」(UID: {uid}{suffix})")
 
 
 # ---------------------------------------------------------------------------
@@ -1031,16 +1018,6 @@ def register_matchers(command: str) -> None:
                 await bot.send(event, "⚠️ 该指令仅限 Bot 主人使用")
                 return
             await _handle_runall(bot, event)
-        elif cmd == "statusall":
-            if not await SUPERUSER(bot, event):
-                await bot.send(event, "⚠️ 该指令仅限 Bot 主人使用")
-                return
-            await _handle_statusall(bot, event, rest)
-        elif cmd == "deleteall":
-            if not await SUPERUSER(bot, event):
-                await bot.send(event, "⚠️ 该指令仅限 Bot 主人使用")
-                return
-            await _handle_deleteall(bot, event, rest)
         elif cmd == "login":
             await _handle_login(bot, event, rest)
         elif cmd == "delete":

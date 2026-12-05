@@ -192,23 +192,21 @@ schedule:
 | `/myq` | 显示帮助 |
 | `/myq help` / `/myq ?` | 显示全部指令 |
 | `/myq login [别名]` | 扫码登录绑定米游社（首个账号默认 main，再绑需指定别名） |
-| `/myq status [QQ号]` / `/myq st` | 查看账号、今日实时签到状态、任务开关和定时任务；Bot 主自动显示全体账号（等同 `statusall`） |
+| `/myq status [QQ号]` / `/myq st` | 查看账号、今日实时签到状态、任务开关和定时任务；Bot 主自动显示全体账号 |
 | `/myq run [序号\|别名\|UID\|all]` | 执行我的签到（不填则我的全部账号） |
 | `/myq run --games` | 仅执行游戏社区/云游戏签到 |
 | `/myq run --bbs` | 仅执行米游币社区任务 |
 | `/myq run --game genshin` | 仅执行指定游戏（`genshin / starrail / zzz / honkai3 / tears / honkai2`） |
-| `/myq delete [序号\|别名]` / `/myq del` | 解绑账号：不带参数会列出账号供选择，删除前需二次确认 |
+| `/myq delete [序号\|QQ号\|UID\|别名]` / `/myq del` | 解绑账号：Bot 主自动显示全体账号；不带参数列出账号供选择，删除前需二次确认 |
 | `/myq toggle <game\|cloud\|bbs> <on\|off>` | 开关对应任务 |
 | `/myq reload` | 重载配置并重新注册定时任务 |
 | `/myq runall` | [Bot 主] 一键执行全体签到 |
-| `/myq statusall [QQ号]` | [Bot 主] 查看所有人/指定QQ账号状态 |
-| `/myq deleteall <序号\|QQ号\|UID>` | [Bot 主] 删除任意账号（需二次确认，按 statusall 序号） |
 
 > 指令写错时会提示相近用法；`status` 首次查询为实时结果，60 秒内重复查看使用缓存。
 
 ### 权限
 
-所有指令对任何人开放，无需特殊权限。`runall` / `statusall` / `deleteall` 仅限 Bot 超级用户。
+所有指令对任何人开放，无需特殊权限。`runall` 仅限 Bot 超级用户；`status` / `delete` 对 Bot 主自动扩展到全体账号。
 
 ### 环境变量覆盖
 
