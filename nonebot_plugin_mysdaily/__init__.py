@@ -27,7 +27,7 @@ __plugin_meta__ = PluginMetadata(
     description="米游社签到、云游戏签到、米游币任务（NoneBot2 插件）",
     usage=(
         "指令前缀默认 myq（可通过 .env 的 MYSDAILY_COMMAND 修改）：\n"
-        "  /myq help | ?                 显示全部指令\n"
+        "  /myq                          显示全部指令\n"
         "  /myq run [序号|别名|游戏]      执行签到（不填则我的全部账号）\n"
         "  /myq status [QQ号] | st       查看账号与今日签到状态\n"
         "  /myq login [别名]             扫码绑定米游社账号\n"

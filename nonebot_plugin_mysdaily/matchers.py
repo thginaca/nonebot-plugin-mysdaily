@@ -71,7 +71,6 @@ SUBCOMMAND_ALIASES: dict[str, str] = {
     "delete": "delete", "del": "delete",
     "toggle": "toggle",
     "reload": "reload",
-    "help": "help", "?": "help", "？": "help",
     "runall": "runall",
 }
 
@@ -221,7 +220,6 @@ def _help_text(command: str) -> str:
         f"mysdaily commands (prefix /{command})\n"
         "\n[Basic]\n"
         f"  /{command}                              Show help\n"
-        f"  /{command} help | ?                     Show all commands\n"
         f"  /{command} login [alias]                Bind a miHoYo account via QR (default: main)\n"
         f"  /{command} status [QQ] | st             Accounts + today's live checkin status\n"
         f"                                         (Bot admin sees all accounts)\n"
@@ -1026,8 +1024,6 @@ def register_matchers(command: str) -> None:
             await _handle_toggle(bot, event, rest)
         elif cmd == "reload":
             await _handle_reload(bot, event)
-        elif cmd == "help":
-            await bot.send(event, _help_text(command))
         else:
             suggestion = difflib.get_close_matches(
                 sub, list(SUBCOMMAND_ALIASES), n=1, cutoff=0.4
@@ -1038,6 +1034,6 @@ def register_matchers(command: str) -> None:
                 f"没听懂「{sub_raw}」。\n{hint}"
                 f"常用：/{command} run、/{command} status、"
                 f"/{command} login、/{command} delete\n"
-                f"发送 /{command} help 查看完整说明",
+                f"发送 /{command} 查看完整说明",
             )
 
