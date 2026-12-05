@@ -50,12 +50,16 @@ def resolve_schedule(config_yaml: dict, plugin_config: Config) -> tuple[bool, st
 
 
 async def _daily_job(runtime: MysdailyRuntime) -> None:
-    """定时任务实际执行函数：不回发会话，只走配置的推送渠道。"""
+    """定时任务实际执行函数：不回发会话，只走配置的推送渠道。
+
+    若此时恰好有手动签到在执行，最多等待 10 分钟，避免当天漏签。
+    """
     logger.info("mysdaily 定时任务触发，开始执行")
     await runtime.run_and_notify(
         bot=None,
         reply_event=None,
         reply=False,
+        wait_timeout=600,
     )
 
 

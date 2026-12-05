@@ -9,7 +9,7 @@ import time
 from typing import Any, Callable
 
 from .. import constants as c
-from ..auth.login import refresh_cookie_token
+from ..auth.login import is_auth_retcode, refresh_account_credentials
 from ..core import captcha, cookies, crypto
 from ..core.http import ApiClient
 
@@ -28,9 +28,14 @@ class BbsTasks:
         self.bbs_config = config.get("bbs", {})
         self.device = config["device"]
         self.emit = emit
+        # 凭证失效原因 / 任务状态接口错误原因（供上层提示重新登录）
+        self.credential_error = ""
+        self.state_error = ""
 
     def run(self) -> list[str]:
         messages: list[str] = []
+        self.credential_error = ""
+        self.state_error = ""
         success: list[str] = []
         failed: list[str] = []
         skipped: list[str] = []
@@ -38,7 +43,7 @@ class BbsTasks:
         self._add(messages, "正在获取米游币任务状态")
         state = self._task_state()
         if not state:
-            self._add(messages, "任务状态获取失败，请检查 cookie/stoken")
+            self._add(messages, self.state_error or "任务状态获取失败，请检查 cookie/stoken")
             return messages
         can_get = int(state.get("can_get_points") or 0)
         received = int(state.get("already_received_points") or 0)
@@ -46,9 +51,20 @@ class BbsTasks:
         task_flags = self._task_flags(state)
         possible_today = received + can_get
         self._add(messages, f"米游币今日进度：已获得 {received}，还可获得 {can_get}，预计总共可获得 {possible_today}")
-        if can_get == 0:
+        # 米游币已拿满或账号没有米游币任务时，已勾选且未完成的任务仍照常执行（用于社区经验），
+        # 只有所有已勾选任务都已完成才提前结束
+        has_pending_tasks = any(
+            self.bbs_config.get(key, True) and not task_flags[flag]
+            for key, flag in (
+                ("checkin", "sign"),
+                ("read", "read"),
+                ("like", "like"),
+                ("share", "share"),
+            )
+        )
+        if can_get == 0 and not has_pending_tasks:
             self._add(messages, f"今日任务已完成，今日已得 {received}，当前总计 {total}")
-            self._add(messages, f"米游币任务汇总：成功 0，失败 0，跳过 0，今日总共可获得 {possible_today}，实际已获得 {received}，本次新增 0")
+            self._add(messages, f"米游币任务汇总：成功 0，失败 0，跳过 {len(skipped)}，今日总共可获得 {possible_today}，实际已获得 {received}，本次新增 0")
             return messages
         if self.bbs_config.get("checkin", True) and not task_flags["sign"]:
             result = self._community_sign()
@@ -154,10 +170,23 @@ class BbsTasks:
             params={"point_sn": "myb"},
             headers=self._web_headers(),
         )
-        if data.get("retcode") == -100 and not retried:
-            if refresh_cookie_token(self.client, self.account):
+        retcode = data.get("retcode")
+        if is_auth_retcode(retcode) and not retried:
+            refresh = refresh_account_credentials(self.client, self.account, self.device)
+            if refresh.ok:
                 return self._task_state(retried=True)
-        return data.get("data", {}) if data.get("retcode") == 0 else {}
+            self.credential_error = refresh.summary()
+            self.state_error = f"凭据失效且续期失败（{refresh.summary()}）"
+            return {}
+        if retcode != 0:
+            reason = f"{data.get('message')}({retcode})"
+            if is_auth_retcode(retcode):
+                self.credential_error = reason
+                self.state_error = f"凭据失效：{reason}"
+            else:
+                self.state_error = f"任务状态获取失败：{reason}"
+            return {}
+        return data.get("data", {})
 
     def _task_flags(self, state: dict[str, Any]) -> dict[str, Any]:
         flags = {"sign": False, "read": False, "read_num": 3, "like": False, "like_num": 5, "share": False}
@@ -195,6 +224,10 @@ class BbsTasks:
             if data.get("retcode") == 0:
                 self._add(messages, f"{forum['name']} 社区签到成功")
                 success.append(f"{forum['name']}社区签到")
+            elif data.get("retcode") == 1008:
+                # 今日已签到：无任务 58 状态的账号当天重跑时不能算失败
+                self._add(messages, f"{forum['name']} 社区签到成功（今日已签到）")
+                success.append(f"{forum['name']}社区签到")
             elif data.get("retcode") == 1034:
                 retry_data = self._retry_bbs_captcha_request(
                     messages,
@@ -203,6 +236,9 @@ class BbsTasks:
                 )
                 if retry_data.get("retcode") == 0:
                     self._add(messages, f"{forum['name']} 社区签到成功")
+                    success.append(f"{forum['name']}社区签到")
+                elif retry_data.get("retcode") == 1008:
+                    self._add(messages, f"{forum['name']} 社区签到成功（今日已签到）")
                     success.append(f"{forum['name']}社区签到")
                 elif not captcha.is_enabled(self.config):
                     self._add(messages, f"{forum['name']} 社区签到触发验证码，已跳过")
@@ -374,7 +410,7 @@ class BbsTasks:
                 last_data = {"retcode": 1034, "message": "验证码处理失败"}
                 continue
             last_data = request(challenge)
-            if last_data.get("retcode") == 0 or last_data.get("message") == "OK":
+            if last_data.get("retcode") in (0, 1008) or last_data.get("message") == "OK":
                 return last_data
             if attempt < max_retries:
                 self._add(messages, f"{scene}验证码提交失败，准备重新获取验证码")

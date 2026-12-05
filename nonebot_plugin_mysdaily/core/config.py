@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import copy
+import logging
+import os
 import pathlib
 import random
 from typing import Any, Optional
@@ -11,6 +13,10 @@ from typing import Any, Optional
 import yaml
 
 from . import crypto
+
+_log = logging.getLogger(__name__)
+# 已提醒过的回退目录，避免每次调用都刷日志
+_WARNED_FALLBACK: set[str] = set()
 
 SENSITIVE_ACCOUNT_FIELDS = ("cookie", "stuid", "stoken", "mid")
 SUPPORTED_CLOUD_GAME_KEYS = ("genshin", "zzz")
@@ -87,14 +93,49 @@ def load_config(path: str | pathlib.Path) -> dict[str, Any]:
     return config
 
 
+def _atomic_write_text(path: pathlib.Path, text: str, private: bool = False) -> None:
+    """先写临时文件再原子替换，避免写到一半崩溃把原文件截断。
+
+    credentials.yaml 里是全部账号的 stoken，一旦被截断只能让所有人重新扫码，
+    所以这里必须用 os.replace 保证「要么旧内容、要么新内容」。
+    private=True 时在类 Unix 上把权限收紧到 600（Windows 由 ACL 决定，跳过）。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        if private and os.name != "nt":
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def save_config(path: str | pathlib.Path, config: dict[str, Any]) -> None:
     normalize_config(config)
     config_path = pathlib.Path(path)
     config_path.parent.mkdir(parents=True, exist_ok=True)
     save_credentials(credentials_path(config_path, config), config)
     public_config = strip_credentials(config)
-    with config_path.open("w", encoding="utf-8", newline="\n") as file:
-        yaml.safe_dump(public_config, file, allow_unicode=True, sort_keys=False)
+    try:
+        _atomic_write_text(
+            config_path,
+            yaml.safe_dump(public_config, allow_unicode=True, sort_keys=False),
+        )
+    except OSError as exc:
+        # 插件目录可能被部署成只读（如由 root 安装后再用普通用户运行）。
+        # 凭证已单独落盘，这里的公开配置写不进去就跳过，不要打断扫码登录。
+        _log.warning(f"配置文件不可写，已跳过写入 {config_path}: {exc}")
 
 
 def create_config(path: str | pathlib.Path, force: bool = False) -> pathlib.Path:
@@ -455,8 +496,11 @@ def save_credentials(path: pathlib.Path, config: dict[str, Any]) -> None:
             for index, account in enumerate(config.get("accounts", []), start=1)
         ]
     }
-    with path.open("w", encoding="utf-8", newline="\n") as file:
-        yaml.safe_dump(credentials, file, allow_unicode=True, sort_keys=False)
+    _atomic_write_text(
+        path,
+        yaml.safe_dump(credentials, allow_unicode=True, sort_keys=False),
+        private=True,
+    )
 
 
 def merge_credentials(config: dict[str, Any], credentials: dict[str, Any]) -> None:
@@ -581,8 +625,50 @@ def log_path(config_path: str | pathlib.Path, config: dict[str, Any]) -> pathlib
     return log_dir / str(storage.get("log_file") or "mysdaily.log")
 
 
+def _is_writable_dir(path: pathlib.Path) -> bool:
+    """目录是否可写：不存在的目录沿父级上溯，取最近的一个已存在目录判断。"""
+    probe = path
+    while not probe.exists():
+        parent = probe.parent
+        if parent == probe:
+            return False
+        probe = parent
+    return probe.is_dir() and os.access(probe, os.W_OK | os.X_OK)
+
+
+def _writable_root(config_path: str | pathlib.Path) -> tuple[pathlib.Path, ...]:
+    """相对存储路径的候选根目录，按优先级排列。
+
+    默认跟配置文件放在一起；插件目录只读时退回工作目录与用户主目录，
+    否则扫码登录会在建 data 目录这一步直接崩掉。
+    """
+    return (
+        pathlib.Path(config_path).parent,
+        pathlib.Path.cwd() / "mysdaily",
+        pathlib.Path.home() / ".mysdaily",
+    )
+
+
 def resolve_storage_path(config_path: str | pathlib.Path, value: str) -> pathlib.Path:
     path = pathlib.Path(value)
     if path.is_absolute():
         return path
-    return pathlib.Path(config_path).parent / path
+    roots = _writable_root(config_path)
+    for index, root in enumerate(roots):
+        candidate = root / path
+        # 已有数据优先原地使用，避免换位置后读不到旧凭证
+        if candidate.exists() and _is_writable_dir(candidate):
+            selected = candidate
+        elif not candidate.exists() and _is_writable_dir(root):
+            selected = candidate
+        else:
+            continue
+        if index > 0 and str(selected) not in _WARNED_FALLBACK:
+            _WARNED_FALLBACK.add(str(selected))
+            _log.warning(
+                "配置目录不可写，data/logs 已回退到 %s；"
+                "迁移或备份时请以该目录为准",
+                selected,
+            )
+        return selected
+    return roots[0] / path

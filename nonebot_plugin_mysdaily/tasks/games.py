@@ -8,7 +8,7 @@ import time
 from typing import Any, Callable
 
 from .. import constants as c
-from ..auth.login import refresh_cookie_token
+from ..auth.login import is_auth_retcode, refresh_account_credentials
 from ..core import captcha, crypto
 from ..core.http import ApiClient
 
@@ -26,8 +26,11 @@ class GameCheckin:
         self.account = account
         self.device = config["device"]
         self.emit = emit
+        # 本次执行中检测到的凭证失效原因（空字符串表示没有）
+        self.credential_error = ""
 
     def run(self, only_games: list[str] | None = None) -> list[str]:
+        self.credential_error = ""
         enabled = self.config.get("games", {}).get("enabled", [])
         if only_games:
             enabled = [game for game in enabled if game in only_games]
@@ -40,11 +43,18 @@ class GameCheckin:
             if not game:
                 skipped.append(game_key)
                 continue
-            result = self._run_game(game_key, game)
-            messages.extend(result["messages"])
-            success.extend(result["success"])
-            failed.extend(result["failed"])
-            skipped.extend(result["skipped"])
+            try:
+                result = self._run_game(game_key, game)
+            except Exception as exc:
+                # 单个游戏的网络异常不能拖垮后面所有游戏
+                reason = f"请求异常: {exc}"
+                self._add(messages, f"[{game['name']}] {reason}")
+                failed.append(f"{game['name']} {reason}")
+            else:
+                messages.extend(result["messages"])
+                success.extend(result["success"])
+                failed.extend(result["failed"])
+                skipped.extend(result["skipped"])
             sleep_by_config(self.config)
         # 紧凑汇总：成功/失败/跳过数量
         parts = []
@@ -54,9 +64,48 @@ class GameCheckin:
             parts.append(f"失败 {len(failed)}")
         if skipped:
             parts.append(f"跳过 {len(skipped)}")
-        summary = "、".join(parts) if parts else "无账号"
+        summary = "、".join(parts) if parts else "未启用任何游戏"
         self._add(messages, f"游戏签到：{summary}")
         return messages
+
+    def query_status(self) -> tuple[dict[str, dict[str, Any]], str]:
+        """实时查询各游戏角色的今日签到状态，只读不签到。
+
+        返回 ({游戏名: {"roles": [...] 或 "error": "..."}}, 凭证失效原因)。
+        """
+        self.credential_error = ""
+        result: dict[str, dict[str, Any]] = {}
+        enabled = self.config.get("games", {}).get("enabled", [])
+        for game_key in enabled:
+            game = c.GAMES.get(game_key)
+            if not game:
+                continue
+            name = game["name"]
+            try:
+                roles, role_error = self._get_roles(game)
+            except Exception as exc:
+                result[name] = {"error": f"请求异常：{exc}"}
+                continue
+            if role_error:
+                result[name] = {"error": role_error}
+                continue
+            items: list[dict[str, Any]] = []
+            for role in roles:
+                uid = str(role.get("game_uid") or "")
+                nickname = str(role.get("nickname") or uid)
+                try:
+                    info = self._get_info(game, role)
+                except Exception as exc:
+                    items.append({"nickname": nickname, "error": f"查询失败：{exc}"})
+                    continue
+                items.append(
+                    {
+                        "nickname": nickname,
+                        "signed": bool(info.get("is_sign")),
+                    }
+                )
+            result[name] = {"roles": items}
+        return result, self.credential_error
 
     def _run_game(self, game_key: str, game: dict[str, Any]) -> dict[str, list[str]]:
         name = game["name"]
@@ -64,8 +113,13 @@ class GameCheckin:
         success: list[str] = []
         failed: list[str] = []
         skipped: list[str] = []
-        roles = self._get_roles(game)
+        roles, role_error = self._get_roles(game)
+        if role_error:
+            self._add(messages, f"[{name}] {role_error}")
+            failed.append(f"{name} {role_error}")
+            return {"messages": messages, "success": success, "failed": failed, "skipped": skipped}
         if not roles:
+            skipped.append(f"{name} 未绑定角色")
             return {"messages": messages, "success": success, "failed": failed, "skipped": skipped}
         awards = self._get_awards(game)
         blacklist = set(self.config.get("games", {}).get("black_list", {}).get(game_key, []))
@@ -76,52 +130,59 @@ class GameCheckin:
             if uid in blacklist:
                 skipped.append(label)
                 continue
-            info = self._get_info(game, role)
-            if info.get("first_bind"):
-                self._add(messages, f"[{name}] {nickname}({uid}) 首次绑定，请先手动签到一次")
-                skipped.append(label)
-                continue
-            signed = bool(info.get("is_sign"))
-            day_index = max(int(info.get("total_sign_day") or 1) - 1, 0)
-            if signed:
-                reward = describe_award(awards, day_index)
-                self._add(messages, f"[{name}] {nickname}({uid}) 已签到 {reward}")
-                success.append(f"{label} 已签到 {reward}")
-                continue
-            result = self._sign(game, role)
-            if result.get("retcode") == -5003:
-                reward = describe_award(awards, day_index)
-                self._add(messages, f"[{name}] {nickname}({uid}) 已签到 {reward}")
-                success.append(f"{label} 已签到 {reward}")
-                continue
-            if result.get("retcode") != 0:
-                reason = f"{result.get('message')}({result.get('retcode')})"
+
+            def fail(reason: str) -> None:
                 self._add(messages, f"[{name}] {nickname}({uid}) 签到失败: {reason}")
                 failed.append(f"{label} {reason}")
-                continue
-            sign_data = result.get("data") or {}
-            if sign_data.get("success") == 1:
-                result = self._retry_captcha_sign(messages, game, role, result)
+
+            # 单个角色的请求异常只影响该角色，同游戏其它角色继续签到
+            try:
+                info = self._get_info(game, role)
+                if info.get("first_bind"):
+                    self._add(messages, f"[{name}] {nickname}({uid}) 首次绑定，请先手动签到一次")
+                    skipped.append(label)
+                    continue
+                signed = bool(info.get("is_sign"))
+                day_index = max(int(info.get("total_sign_day") or 1) - 1, 0)
+                if signed:
+                    reward = describe_award(awards, day_index)
+                    self._add(messages, f"[{name}] {nickname}({uid}) 已签到 {reward}")
+                    success.append(f"{label} 已签到 {reward}")
+                    continue
+                result = self._sign(game, role)
                 if result.get("retcode") == -5003:
                     reward = describe_award(awards, day_index)
                     self._add(messages, f"[{name}] {nickname}({uid}) 已签到 {reward}")
                     success.append(f"{label} 已签到 {reward}")
                     continue
-                if result.get("retcode") == 0 and (result.get("data") or {}).get("success") != 1:
-                    reward = describe_award(awards, day_index + 1)
-                    self._add(messages, f"[{name}] {nickname}({uid}) 签到成功 {reward}")
-                    success.append(f"{label} {reward}")
+                if result.get("retcode") != 0:
+                    fail(f"{result.get('message')}({result.get('retcode')})")
                     continue
-                if not captcha.is_enabled(self.config):
-                    self._add(messages, f"[{name}] {nickname}({uid}) 触发验证码，本次跳过")
-                else:
-                    reason = f"{result.get('message')}({result.get('retcode')})"
-                    self._add(messages, f"[{name}] {nickname}({uid}) 验证码处理后仍失败: {reason}")
-                failed.append(f"{label} 触发验证码")
-                continue
-            reward = describe_award(awards, day_index + 1)
-            self._add(messages, f"[{name}] {nickname}({uid}) 签到成功 {reward}")
-            success.append(f"{label} {reward}")
+                sign_data = result.get("data") or {}
+                if sign_data.get("success") == 1:
+                    result = self._retry_captcha_sign(messages, game, role, result)
+                    if result.get("retcode") == -5003:
+                        reward = describe_award(awards, day_index)
+                        self._add(messages, f"[{name}] {nickname}({uid}) 已签到 {reward}")
+                        success.append(f"{label} 已签到 {reward}")
+                        continue
+                    if result.get("retcode") == 0 and (result.get("data") or {}).get("success") != 1:
+                        reward = describe_award(awards, day_index + 1)
+                        self._add(messages, f"[{name}] {nickname}({uid}) 签到成功 {reward}")
+                        success.append(f"{label} {reward}")
+                        continue
+                    if not captcha.is_enabled(self.config):
+                        self._add(messages, f"[{name}] {nickname}({uid}) 触发验证码，本次跳过")
+                    else:
+                        reason = f"{result.get('message')}({result.get('retcode')})"
+                        self._add(messages, f"[{name}] {nickname}({uid}) 验证码处理后仍失败: {reason}")
+                    failed.append(f"{label} 触发验证码")
+                    continue
+                reward = describe_award(awards, day_index + 1)
+                self._add(messages, f"[{name}] {nickname}({uid}) 签到成功 {reward}")
+                success.append(f"{label} {reward}")
+            except Exception as exc:
+                fail(f"请求异常: {exc}")
         return {"messages": messages, "success": success, "failed": failed, "skipped": skipped}
 
     def _add(self, messages: list[str], message: str) -> None:
@@ -147,19 +208,28 @@ class GameCheckin:
         headers.update(game.get("extra_headers") or {})
         return headers
 
-    def _get_roles(self, game: dict[str, Any], retried: bool = False) -> list[dict[str, Any]]:
+    def _get_roles(self, game: dict[str, Any], retried: bool = False) -> tuple[list[dict[str, Any]], str]:
+        """返回 (角色列表, 错误原因)；错误原因为空表示接口调用正常。"""
         data = self.client.get_json(
             c.ACCOUNT_ROLES_URL,
             params={"game_biz": game["game_biz"]},
             headers=self._headers(game),
         )
-        if data.get("retcode") == -100 and not retried:
-            if refresh_cookie_token(self.client, self.account):
+        retcode = data.get("retcode")
+        if is_auth_retcode(retcode) and not retried:
+            refresh = refresh_account_credentials(self.client, self.account, self.device)
+            if refresh.ok:
                 return self._get_roles(game, retried=True)
-        if data.get("retcode") != 0:
-            return []
+            self.credential_error = refresh.summary()
+            return [], f"凭据失效且续期失败（{refresh.summary()}）"
+        if retcode != 0:
+            reason = f"{data.get('message')}({retcode})"
+            if is_auth_retcode(retcode):
+                self.credential_error = reason
+                return [], f"凭据失效：{reason}"
+            return [], f"接口返回异常：{reason}"
         roles = data.get("data", {}).get("list", [])
-        return roles if isinstance(roles, list) else []
+        return (roles if isinstance(roles, list) else []), ""
 
     def _get_awards(self, game: dict[str, Any]) -> list[dict[str, Any]]:
         data = self.client.get_json(

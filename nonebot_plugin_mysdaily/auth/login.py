@@ -9,6 +9,8 @@ import os
 import pathlib
 import threading
 import time
+import uuid
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -37,6 +39,12 @@ _RSA_MODULUS = int(
 _RSA_EXPONENT = 65537
 _RSA_KEY_BYTES = 128
 
+# 通行证换票接口的 token 类型
+TOKEN_TYPE_STOKEN = 1
+TOKEN_TYPE_LTOKEN = 2
+TOKEN_TYPE_COOKIE_TOKEN = 4
+_LIFECYCLE_ID = str(uuid.uuid4())
+
 
 def passport_rsa_encrypt(text: str) -> str:
     data = text.encode("utf-8")
@@ -60,46 +68,52 @@ class PassportLogin:
         self.device_model = device_model
         self.device_name = device_name
 
+    def _fp_header(self) -> dict[str, str]:
+        return {"x-rpc-device_fp": self.device_fp} if self.device_fp else {}
+
     def get_additional_tokens(self, stoken: str, mid: str) -> dict[str, str]:
-        ltoken = self._get_ltoken(stoken, mid)
-        cookie_token = self._get_cookie_token(stoken, mid)
+        """用 v2 stoken 换 ltoken_v2（365 天）和 cookie_token_v2（48 小时）。"""
+        ltoken = self._exchange_token(stoken, mid, TOKEN_TYPE_LTOKEN, "ltoken_v2")
+        cookie_token = self._exchange_token(
+            stoken, mid, TOKEN_TYPE_COOKIE_TOKEN, "cookie_token_v2"
+        )
         return {"ltoken": ltoken, "cookie_token": cookie_token}
 
-    def _passport_headers(self, stoken: str, mid: str) -> dict[str, str]:
+    def _exchange_headers(self, body: str) -> dict[str, str]:
         return {
-            "user-agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) miHoYoBBS/{c.BBS_VERSION}",
+            "content-type": "application/json",
+            "DS": crypto.ds_exchange(body),
+            "user-agent": c.DEFAULT_MOBILE_UA,
             "x-rpc-app_version": c.BBS_VERSION,
-            "x-rpc-client_type": "5",
-            "x-requested-with": "com.mihoyo.hyperion",
-            "referer": "https://webstatic.mihoyo.com",
+            "x-rpc-client_type": "2",
+            "x-rpc-app_id": c.PASSPORT_APP_ID,
             "x-rpc-device_id": self.device_id,
-            "x-rpc-device_fp": self.device_fp,
-            "cookie": f"mid={mid};stoken={stoken}",
+            **self._fp_header(),
+            "x-rpc-device_name": self.device_name,
+            "x-rpc-device_model": self.device_model,
+            "x-rpc-game_biz": "bbs_cn",
+            "x-rpc-sdk_version": c.PASSPORT_SDK_VERSION,
+            "x-rpc-account_version": c.PASSPORT_SDK_VERSION,
+            "x-rpc-lifecycle_id": _LIFECYCLE_ID,
         }
 
-    def _get_ltoken(self, stoken: str, mid: str) -> str:
-        headers = self._passport_headers(stoken, mid)
-        headers["ds"] = crypto.ds_x4(query=f"stoken={stoken}")
-        data = self.client.get_json(
-            c.LTOKEN_BY_STOKEN_URL,
-            headers=headers,
-            params={"stoken": stoken},
+    def _exchange_token(self, stoken: str, mid: str, token_type: int, label: str) -> str:
+        body = json.dumps(
+            {
+                "dst_token_type": token_type,
+                "src_token": {"token": stoken, "token_type": TOKEN_TYPE_STOKEN},
+                "mid": mid,
+            },
+            separators=(",", ":"),
         )
-        ensure_ok(data, "stoken 换 ltoken 失败")
-        return str(data.get("data", {}).get("ltoken") or "")
-
-    def _get_cookie_token(self, stoken: str, mid: str) -> str:
-        headers = self._passport_headers(stoken, mid)
-        headers["ds"] = crypto.ds_x4(query=f"stoken={stoken}")
-        headers["x-rpc-client_type"] = "2"
-        headers["x-rpc-aigis"] = ""
-        data = self.client.get_json(
-            c.COOKIE_TOKEN_BY_STOKEN_URL,
-            headers=headers,
-            params={"stoken": stoken},
+        data = self.client.post_json(
+            c.TOKEN_EXCHANGE_URL, content=body, headers=self._exchange_headers(body)
         )
-        ensure_ok(data, "stoken 换 cookie_token 失败")
-        return str(data.get("data", {}).get("cookie_token") or "")
+        ensure_ok(data, f"stoken 换 {label} 失败")
+        token = str(((data.get("data") or {}).get("token") or {}).get("token") or "")
+        if not token:
+            raise RuntimeError(f"stoken 换 {label} 失败: 接口未返回 token")
+        return token
 
 
 class QRLogin(PassportLogin):
@@ -257,22 +271,73 @@ def print_qrcode(text: str, image_path: pathlib.Path | None = None) -> None:
         qrcode.make(text).save(image_path)
 
 
-def refresh_cookie_token(client: ApiClient, account: dict[str, Any]) -> bool:
+@dataclass
+class CredentialRefresh:
+    """一次凭证续期的结果。"""
+
+    ok: bool
+    reason: str = ""
+    # 原因是否属于「必须重新扫码」：在这里判定好，调用方不用去匹配文案
+    needs_relogin: bool = False
+
+    def summary(self) -> str:
+        if self.ok:
+            return "已续期 V2 凭证"
+        return self.reason or "未知原因"
+
+
+# 米游社「登录态失效」类错误码：命中后先尝试用 stoken 续期，再重试一次
+# -464 是 2024-11 灰度下线旧凭证后新增的登录态错误码，不续期会直接被判成「接口返回异常」
+AUTH_RETCODES = frozenset({-100, -101, -111, -464, 10001, 10101})
+
+
+def is_auth_retcode(retcode: Any) -> bool:
+    """retcode 是否属于「登录态失效」类错误。"""
     try:
-        data = client.get_json(
-            c.COOKIE_TOKEN_REFRESH_URL,
-            headers={"cookie": cookies.stoken_cookie(account), "user-agent": c.DEFAULT_MOBILE_UA},
-        )
-        ensure_ok(data, "刷新 cookie_token 失败")
-    except Exception:
+        return int(retcode) in AUTH_RETCODES
+    except (TypeError, ValueError):
         return False
-    token = str(data.get("data", {}).get("cookie_token") or "")
-    if not token:
-        return False
-    account["cookie"] = cookies.replace_or_append_cookie_value(
-        str(account.get("cookie") or ""), "cookie_token", token
+
+
+def refresh_account_credentials(
+    client: ApiClient,
+    account: dict[str, Any],
+    device: dict[str, Any] | None = None,
+) -> CredentialRefresh:
+    """用 v2 stoken 换一组 V2 凭证并重建整条 cookie，回写 account["cookie"]。
+
+    cookie_token_v2 只有 48 小时有效期，所以每次执行前主动续期一次最稳。
+    已保存的旧版 V1 cookie 也会顺带迁成 V2；v1 stoken 换不了 V2 凭证，只能重新扫码登录。
+    """
+    cookie = str(account.get("cookie") or "")
+    stoken = str(account.get("stoken") or "")
+    mid = str(account.get("mid") or cookies.guess_mid(cookie))
+    uid = str(account.get("stuid") or cookies.guess_uid(cookie))
+    # 提示文案里不再重复“请重新扫码登录”：是否要重扫由 needs_relogin 表达，
+    # 具体提示由调用方统一拼接，避免“请重新扫码登录，请重新扫码登录”这种叠句
+    if not stoken:
+        return CredentialRefresh(ok=False, reason="缺少 stoken", needs_relogin=True)
+    if not stoken.startswith("v2_"):
+        return CredentialRefresh(ok=False, reason="stoken 不是 V2 版本", needs_relogin=True)
+    if not mid or not uid:
+        return CredentialRefresh(ok=False, reason="缺少 mid/stuid", needs_relogin=True)
+
+    device_info = device or {}
+    login = PassportLogin(
+        client,
+        str(device_info.get("id") or ""),
+        str(device_info.get("fp") or ""),
+        str(device_info.get("model") or "Mi 14"),
+        str(device_info.get("name") or "Mihoyo Capture"),
     )
-    return True
+    try:
+        tokens = login.get_additional_tokens(stoken, mid)
+    except Exception as exc:
+        return CredentialRefresh(ok=False, reason=f"换 V2 凭证失败：{exc}")
+    account["cookie"] = cookies.build_cookie(
+        uid, mid, tokens["ltoken"], tokens["cookie_token"]
+    )
+    return CredentialRefresh(ok=True)
 
 
 def ensure_ok(data: dict[str, Any], message: str) -> None:

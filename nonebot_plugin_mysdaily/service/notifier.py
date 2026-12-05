@@ -657,7 +657,9 @@ def split_account_sections(lines: list[str]) -> list[dict[str, Any]]:
 
 def build_account_summary(label: str, lines: list[str], success: bool) -> dict[str, Any]:
     game = build_result_summary(
-        first_line(lines, "游戏社区签到汇总：") or first_line(lines, "游戏签到汇总："),
+        first_line(lines, "游戏社区签到汇总：")
+        or first_line(lines, "游戏签到汇总：")
+        or first_line(lines, "游戏签到："),
         task_items(lines, "游戏社区成功项：") + task_items(lines, "游戏成功项："),
         task_items(lines, "游戏社区失败项：") + task_items(lines, "游戏失败项："),
         success,
@@ -839,10 +841,22 @@ def parse_counts(line: str) -> tuple[int, int, int]:
 
 def is_task_success(lines: list[str]) -> bool:
     for line in lines:
-        if line.startswith(("游戏社区失败项：", "游戏失败项：", "云游戏失败项：", "米游币失败项：")):
+        if line.startswith(
+            ("游戏社区失败项：", "游戏失败项：", "云游戏失败项：", "米游币失败项：", "⚠️ 凭据失效")
+        ):
             return False
-        if line.startswith(("游戏社区签到汇总：", "游戏签到汇总：", "云游戏签到汇总：", "米游币任务汇总：")):
+        if line.startswith(
+            (
+                "游戏社区签到汇总：",
+                "游戏签到汇总：",
+                "游戏签到：",
+                "云游戏签到汇总：",
+                "米游币任务汇总：",
+            )
+        ):
             if number_after(line, "失败") > 0:
+                return False
+            if "无账号" in line or "未启用任何游戏" in line:
                 return False
         elif line in {"任务状态获取失败，请检查 cookie/stoken", "获取帖子列表失败，无法执行看帖/点赞/分享"}:
             return False
@@ -1030,6 +1044,7 @@ def is_summary_line(line: str) -> bool:
     keywords = (
         "账号 ",
         "汇总：",
+        "游戏签到：",
         "成功项：",
         "失败项：",
         "云游戏",
