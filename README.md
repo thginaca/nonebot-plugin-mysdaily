@@ -239,7 +239,7 @@ schedule:
 2. 打开开发者工具，切到 `Network` / `网络`。
 3. 刷新页面或进入钱包/时长页面，过滤 `wallet/wallet/get`。
 4. 点开返回成功的请求，在请求头里复制 `X-Rpc-Combo_token` 的值。
-5. 把 Token 填入 `config.yaml` 对应账号的 `cloud_games.tokens` 字段。
+5. 把 Token 填入 `data/credentials.yaml` 对应账号的 `cloud_games.tokens` 字段。
 
 配置示例：
 
@@ -253,9 +253,9 @@ cloud_games:
     - genshin
     - zzz
 
+# data/credentials.yaml
 accounts:
   - name: main
-    qq_user_id: "123456789"
     cloud_games:
       tokens:
         genshin: "云原神 x-rpc-combo_token"
@@ -520,15 +520,17 @@ captcha:
 
 ```
 nonebot_plugin_mysdaily/
-├── config.yaml              # 配置 + 登录凭证（权限 600，勿提交仓库）
+├── config.yaml              # 账号、任务开关、调度、推送等配置
+├── data/
+│   └── credentials.yaml    # 登录凭证（敏感，勿提交仓库）
 └── logs/
-    └── mysdaily.log         # 运行日志
+    └── mysdaily.log       # 运行日志
 ```
 
-- `config.yaml` 首次启动时自动从 `config.example.yaml` 复制生成，账号 cookie/stoken 也保存在其中
-- 旧版的 `data/credentials.yaml` 仍会被自动读取并迁移进 `config.yaml`，迁移完成后可以删除
+- `config.yaml` 首次启动时自动从 `config.example.yaml` 复制生成
+- `data/credentials.yaml` 存储登录凭证和云游戏 Token
 - `logs/mysdaily.log` 记录每次签到的详细输出
-- `.env` 中的 `MYSDAILY_CONFIG_PATH` 可以指定配置文件位置（推荐放到插件目录外，方便迁移）
+- `.env` 中的 `MYSDAILY_CONFIG_PATH` 可以指定配置文件位置
 
 ## 常用设置
 
@@ -564,15 +566,11 @@ schedule:
 
 ### 扫码登录后凭证保存在哪里？
 
-保存在 `config.yaml` 的账号条目中（`cookie`、`stoken`、`mid`、`stuid` 等），文件权限会自动收紧到 600。
+默认保存在 `nonebot_plugin_mysdaily/data/credentials.yaml`。普通设置保存在 `config.yaml`。
 
-### 为什么 `config.yaml` 里能看到 cookie？
+### 为什么 `config.yaml` 里看不到 cookie？
 
-登录凭证与普通配置保存在同一个文件，迁移/备份只需拷这一个文件。请勿把 `config.yaml` 提交到仓库或公开分享。
-
-### 旧版 `data/credentials.yaml` 怎么办？
-
-插件会自动读取并合并进 `config.yaml`，合并后该文件不再被使用，可以手动删除。
+登录凭证会单独保存到 `data/credentials.yaml`，避免普通配置文件里直接暴露敏感信息。
 
 ### 扫码登录没收到二维码？
 

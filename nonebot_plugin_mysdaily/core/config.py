@@ -88,29 +88,15 @@ def load_config(path: str | pathlib.Path) -> dict[str, Any]:
         raise ValueError(f"配置文件格式错误: {config_path}")
     config = merge_dict(copy.deepcopy(DEFAULT_CONFIG), loaded)
     normalize_config(config)
-    # 兼容旧版：凭证曾单独存放在 data/credentials.yaml。
-    # 迁移完成后 config.yaml 自带凭证，就不再读取旧文件，避免旧 token 覆盖新 token。
-    if _needs_legacy_credentials(config_path, config):
-        merge_credentials(config, load_credentials(config_path, config))
-        normalize_config(config)
+    merge_credentials(config, load_credentials(config_path, config))
+    normalize_config(config)
     return config
-
-
-def _needs_legacy_credentials(
-    config_path: str | pathlib.Path, config: dict[str, Any]
-) -> bool:
-    accounts = config.get("accounts") or []
-    if accounts and all(
-        account.get("cookie") and account.get("stoken") for account in accounts
-    ):
-        return False
-    return credentials_path(config_path, config).exists()
 
 
 def _atomic_write_text(path: pathlib.Path, text: str, private: bool = False) -> None:
     """先写临时文件再原子替换，避免写到一半崩溃把原文件截断。
 
-    配置文件里现在包含全部账号的 stoken，一旦被截断只能让所有人重新扫码，
+    credentials.yaml 里是全部账号的 stoken，一旦被截断只能让所有人重新扫码，
     所以这里必须用 os.replace 保证「要么旧内容、要么新内容」。
     private=True 时在类 Unix 上把权限收紧到 600（Windows 由 ACL 决定，跳过）。
     """
@@ -139,16 +125,16 @@ def save_config(path: str | pathlib.Path, config: dict[str, Any]) -> None:
     normalize_config(config)
     config_path = pathlib.Path(path)
     config_path.parent.mkdir(parents=True, exist_ok=True)
+    save_credentials(credentials_path(config_path, config), config)
+    public_config = strip_credentials(config)
     try:
-        # 凭证与普通配置合并保存在同一个文件，权限收紧到 600
         _atomic_write_text(
             config_path,
-            yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
-            private=True,
+            yaml.safe_dump(public_config, allow_unicode=True, sort_keys=False),
         )
     except OSError as exc:
         # 插件目录可能被部署成只读（如由 root 安装后再用普通用户运行）。
-        # 此时应通过 MYSDAILY_CONFIG_PATH 指向可写目录。
+        # 凭证已单独落盘，这里的公开配置写不进去就跳过，不要打断扫码登录。
         _log.warning(f"配置文件不可写，已跳过写入 {config_path}: {exc}")
 
 
@@ -490,6 +476,33 @@ def load_credentials(config_path: pathlib.Path, config: dict[str, Any]) -> dict[
     return loaded
 
 
+def save_credentials(path: pathlib.Path, config: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    credentials = {
+        "accounts": [
+            {
+                "name": str(account.get("name") or ""),
+                "qq_user_id": str(account.get("qq_user_id") or ""),
+                "stuid": str(account.get("stuid") or ""),
+                **{field: str(account.get(field) or "") for field in SENSITIVE_ACCOUNT_FIELDS},
+                "cloud_games": {
+                    "tokens": normalize_cloud_game_tokens(
+                        (account.get("cloud_games") or {}).get("tokens", {})
+                        if isinstance(account.get("cloud_games"), dict)
+                        else {}
+                    )
+                },
+            }
+            for index, account in enumerate(config.get("accounts", []), start=1)
+        ]
+    }
+    _atomic_write_text(
+        path,
+        yaml.safe_dump(credentials, allow_unicode=True, sort_keys=False),
+        private=True,
+    )
+
+
 def merge_credentials(config: dict[str, Any], credentials: dict[str, Any]) -> None:
     if not config.get("accounts") and credentials.get("accounts"):
         config["accounts"] = [
@@ -577,6 +590,15 @@ def merge_credentials(config: dict[str, Any], credentials: dict[str, Any]) -> No
             if not account.get("stuid"):
                 account["stuid"] = str(saved.get("stuid") or "")
         merge_account_cloud_game_credentials(account, saved)
+
+
+def strip_credentials(config: dict[str, Any]) -> dict[str, Any]:
+    public_config = copy.deepcopy(config)
+    for account in public_config.get("accounts", []):
+        for field in SENSITIVE_ACCOUNT_FIELDS:
+            account.pop(field, None)
+        account.pop("cloud_games", None)
+    return public_config
 
 
 def merge_account_cloud_game_credentials(account: dict[str, Any], saved: dict[str, Any] | None) -> None:
