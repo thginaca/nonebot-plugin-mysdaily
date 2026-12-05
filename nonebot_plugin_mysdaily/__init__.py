@@ -27,13 +27,14 @@ __plugin_meta__ = PluginMetadata(
     description="米游社签到、云游戏签到、米游币任务（NoneBot2 插件）",
     usage=(
         "指令前缀默认 myq（可通过 .env 的 MYSDAILY_COMMAND 修改）：\n"
-        "  /myq 签到 [序号|别名|游戏]   执行签到（不填则我的全部账号）\n"
-        "  /myq 我的账号                查看账号、今日签到状态和任务开关\n"
-        "  /myq 绑定 [别名]             扫码绑定米游社账号\n"
-        "  /myq 删除 [序号|别名]        解绑账号（会二次确认）\n"
-        "  /myq 开启|关闭 游戏|云游戏|米游币\n"
-        "  /myq 重载                    重载配置与定时任务\n"
-        "Bot 主：/myq 全体签到、/myq 全体状态、/myq 全体删除"
+        "  /myq help | ?                 显示全部指令\n"
+        "  /myq run [序号|别名|游戏]      执行签到（不填则我的全部账号）\n"
+        "  /myq status [QQ号] | st       查看账号与今日签到状态\n"
+        "  /myq login [别名]             扫码绑定米游社账号\n"
+        "  /myq delete [序号|别名] | del  解绑账号（会二次确认）\n"
+        "  /myq toggle <game|cloud|bbs> <on|off>\n"
+        "  /myq reload                   重载配置与定时任务\n"
+        "Bot 主：/myq runall、/myq statusall、/myq deleteall"
     ),
     type="application",
     homepage="https://github.com/thginaca/nonebot-plugin-mysdaily",

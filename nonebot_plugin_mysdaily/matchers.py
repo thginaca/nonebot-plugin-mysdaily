@@ -5,17 +5,17 @@
 所有指令自动按发送者 QQ 号筛选账号，用户只能操作自己绑定的账号。
 一个 QQ 号可绑定多个米游社账号，通过别名或序号区分。
 
-指令支持中文口语说法（前缀默认 `myq`，可通过 .env 的 MYSDAILY_COMMAND 修改）：
+指令结构（前缀默认 `myq`，可通过 .env 的 MYSDAILY_COMMAND 修改）：
     /myq                      显示帮助
-    /myq 签到 [账号|游戏]      执行签到（不填则我的全部账号）
-    /myq 我的账号             查看账号状态（同 status）
-    /myq 绑定 [别名]          扫码登录绑定米游社（同 login）
-    /myq 删除 [序号|别名]      解绑账号（会二次确认；不带参数则列出账号供选择）
-    /myq 开启/关闭 游戏|云游戏|米游币
-    /myq 重载                 重载配置与定时任务
-    /myq 全体签到             [Bot主] 一键执行全体签到
-    /myq 全体状态 [QQ号]      [Bot主] 查看所有人/指定QQ账号状态
-    /myq 全体删除 <序号|QQ号|UID> [Bot主] 删除任意账号
+    /myq run [账号|游戏]       执行签到（不填则我的全部账号）
+    /myq status [QQ号]        查看账号与今日签到状态（Bot 主自动看全体）
+    /myq login [别名]         扫码登录绑定米游社
+    /myq delete [序号|别名]    解绑账号（会二次确认；不带参数则列出账号供选择）
+    /myq toggle <game|cloud|bbs> <on|off>
+    /myq reload               重载配置与定时任务
+    /myq runall               [Bot主] 一键执行全体签到
+    /myq statusall [QQ号]     [Bot主] 查看所有人/指定QQ账号状态
+    /myq deleteall <序号|QQ号|UID> [Bot主] 删除任意账号
 """
 
 from __future__ import annotations
@@ -67,30 +67,16 @@ ANYONE = None
 # 子命令 / 游戏别名
 # ---------------------------------------------------------------------------
 SUBCOMMAND_ALIASES: dict[str, str] = {
-    # 签到
-    "run": "run", "执行": "run", "签到": "run", "打卡": "run",
-    "执行签到": "run", "帮我签到": "run",
-    # 状态
-    "status": "status", "st": "status", "状态": "status",
-    "我的账号": "status", "我的帐号": "status", "账号": "status",
-    "帐号": "status", "账号状态": "status", "查看账号": "status",
-    # 登录
-    "login": "login", "登录": "login", "扫码": "login",
-    "绑定": "login", "绑定账号": "login", "添加账号": "login",
-    # 删除
-    "delete": "delete", "del": "delete", "删除": "delete",
-    "删除账号": "delete", "删号": "delete", "解绑": "delete",
-    # 开关
-    "toggle": "toggle", "开关": "toggle", "设置": "toggle",
-    # 重载
-    "reload": "reload", "重载": "reload", "刷新": "reload",
-    # 帮助
-    "help": "help", "帮助": "help", "?": "help", "？": "help", "说明": "help",
-    # Bot 主
-    "runall": "runall", "全体签到": "runall", "全部签到": "runall",
-    "所有人签到": "runall",
-    "statusall": "statusall", "全体状态": "statusall", "所有人状态": "statusall",
-    "deleteall": "deleteall", "全体删除": "deleteall",
+    "run": "run",
+    "status": "status", "st": "status",
+    "login": "login",
+    "delete": "delete", "del": "delete",
+    "toggle": "toggle",
+    "reload": "reload",
+    "help": "help", "?": "help", "？": "help",
+    "runall": "runall",
+    "statusall": "statusall",
+    "deleteall": "deleteall",
 }
 
 GAME_ALIASES: dict[str, str] = {
@@ -104,12 +90,12 @@ GAME_ALIASES: dict[str, str] = {
     "honkai2": "honkai2",
 }
 
-GAME_NAMES = "原神 / 星铁 / 绝区零 / 崩坏3 / 未定 / 崩坏2"
-ALL_WORDS = {"全部", "所有", "全体", "all", "*"}
+GAME_NAMES = "genshin / starrail / zzz / honkai3 / tears / honkai2"
+ALL_WORDS = {"all", "*"}
 
-RUN_ONLY_GAMES = {"--games", "--games-only", "-g", "仅游戏", "只看游戏", "只签到游戏"}
-RUN_ONLY_BBS = {"--bbs", "--bbs-only", "-b", "仅米游币", "只做米游币", "只要米游币", "社区任务"}
-RUN_GAME_FLAGS = {"--game", "--游戏", "-game"}
+RUN_ONLY_GAMES = {"--games", "--games-only", "-g"}
+RUN_ONLY_BBS = {"--bbs", "--bbs-only", "-b"}
+RUN_GAME_FLAGS = {"--game", "-game"}
 
 # 危险操作的二次确认状态：(QQ, 会话) -> {action, stage, name, uid, ts}
 _PENDING: dict[str, dict[str, Any]] = {}
@@ -128,7 +114,7 @@ _LOGIN_BUSY: dict[str, bool] = {}
 
 
 def _normalize(token: str) -> str:
-    """去掉首尾空白和常见标点并转小写，方便口语化匹配。"""
+    """去掉首尾空白和常见标点并转小写，方便指令匹配。"""
     return token.strip().strip("，,。.!！?？、～~").lower()
 
 
@@ -231,27 +217,25 @@ def _status_cache_key(account: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 def _help_text(command: str) -> str:
     return (
-        f"mysdaily 帮助（前缀 /{command}）\n"
-        "\n【常用】\n"
-        f"  /{command} 签到               给我的全部账号签到\n"
-        f"  /{command} 签到 小号          只签某个账号（也可用序号：/{command} 签到 2）\n"
-        f"  /{command} 签到 原神          只签某个游戏\n"
-        f"  /{command} 我的账号           查看账号、今日签到状态和任务开关\n"
-        f"  /{command} 绑定 [别名]        扫码绑定米游社账号\n"
-        f"  /{command} 删除 [序号|别名]    解绑账号（不带参数会列出账号让你选）\n"
-        f"  /{command} 开启 游戏|云游戏|米游币\n"
-        f"  /{command} 关闭 游戏|云游戏|米游币\n"
-        "\n【签到可选参数】\n"
-        "  --games / 仅游戏        只跑游戏社区签到\n"
-        "  --bbs / 仅米游币        只跑米游币任务\n"
-        f"  --game 游戏名           指定游戏（{GAME_NAMES}）\n"
-        "\n【Bot 主】\n"
-        f"  /{command} 我的账号 [QQ号]     自动查看全体账号（同全体状态）\n"
-        f"  /{command} 全体签到\n"
-        f"  /{command} 全体状态 [QQ号]\n"
-        f"  /{command} 全体删除 <序号|QQ号|UID>\n"
-        f"  /{command} 重载\n"
-        "\n英文指令（run/status/login/delete/toggle/reload）同样可用。"
+        f"mysdaily commands (prefix /{command})\n"
+        "\n[Basic]\n"
+        f"  /{command}                              Show help\n"
+        f"  /{command} help | ?                     Show all commands\n"
+        f"  /{command} login [alias]                Bind a miHoYo account via QR (default: main)\n"
+        f"  /{command} status [QQ] | st             Accounts + today's live checkin status\n"
+        f"  /{command} run [account] [options]      Run checkin for my accounts\n"
+        f"  /{command} delete [index|alias] | del   Unbind an account (confirmation required)\n"
+        f"  /{command} toggle <game|cloud|bbs> <on|off>\n"
+        f"  /{command} reload                       Reload config and reschedule daily job\n"
+        "\n[run options]\n"
+        "  account     index (e.g. 2) / alias / UID / all\n"
+        "  --games     Only game community / cloud game checkin\n"
+        "  --bbs       Only miHoYo BBS tasks\n"
+        f"  --game <name>  Only a specific game: {GAME_NAMES}\n"
+        "\n[Bot admin only]\n"
+        f"  /{command} runall                       Run checkin for every account\n"
+        f"  /{command} statusall [QQ]               Show all accounts (status does this for admin too)\n"
+        f"  /{command} deleteall <index|QQ|UID>     Delete any account (confirmation required)\n"
     )
 
 
@@ -285,7 +269,7 @@ def _parse_run_args(
         elif token.startswith("-"):
             return None, (
                 f"不认识的参数「{token}」\n"
-                "可用：--games（仅游戏）、--bbs（仅米游币）、--game 原神"
+                "可用：--games（仅游戏）、--bbs（仅米游币）、--game <name>"
             )
         else:
             game = _match_game(token, config, qq_user_id)
@@ -300,7 +284,7 @@ def _parse_run_args(
     if only_games:
         games_only = True
     if games_only and bbs_only:
-        return None, "「仅游戏」和「仅米游币」不能同时使用"
+        return None, "--games 和 --bbs 不能同时使用"
     return {
         "account_key": account_key,
         "games_only": games_only,
@@ -315,7 +299,7 @@ async def _handle_run(bot: Bot, event: MessageEvent, args: list[str]) -> None:
     config = runtime.load_config()
     user_accounts = _user_accounts(config, qq_user_id)
     if not user_accounts:
-        await bot.send(event, f"你还没有绑定账号，先发送 /{plugin_config_command()} 绑定")
+        await bot.send(event, f"你还没有绑定账号，先发送 /{plugin_config_command()} login")
         return
 
     parsed, error = _parse_run_args(args, config, qq_user_id)
@@ -441,7 +425,7 @@ async def _handle_status(bot: Bot, event: MessageEvent, args: list[str]) -> None
             filter_qq = filter_qq[2:].strip()
         if filter_qq:
             if not filter_qq.isdigit():
-                await bot.send(event, f"QQ 号应为纯数字，例如：/{command} 我的账号 123456")
+                await bot.send(event, f"QQ 号应为纯数字，例如：/{command} status 123456")
                 return
             accounts = [
                 acc for acc in accounts
@@ -458,11 +442,11 @@ async def _handle_status(bot: Bot, event: MessageEvent, args: list[str]) -> None
         accounts = _user_accounts(config, qq_user_id)
         header = f"👤 我的账号（{len(accounts)} 个）"
         if args:
-            await bot.send(event, f"你是普通用户，只能查看自己的账号；发送 /{command} 我的账号 即可")
+            await bot.send(event, f"你是普通用户，只能查看自己的账号；发送 /{command} status 即可")
             return
 
     if not accounts:
-        await bot.send(event, f"你还没有绑定账号，先发送 /{command} 绑定")
+        await bot.send(event, f"你还没有绑定账号，先发送 /{command} login")
         return
 
     await bot.send(event, "⏳ 正在查询签到状态，请稍候…")
@@ -521,9 +505,9 @@ async def _handle_status(bot: Bot, event: MessageEvent, args: list[str]) -> None
 
     if not show_qq:
         lines.append(
-            f"\n提示：/{command} 签到           全部账号\n"
-            f"　　　/{command} 签到 2         只签第 2 个\n"
-            f"　　　/{command} 签到 原神      只签原神"
+            f"\n提示：/{command} run                 全部账号\n"
+            f"　　　/{command} run 2               只签第 2 个\n"
+            f"　　　/{command} run --game genshin   只签原神"
         )
     await bot.send(event, "\n".join(lines))
 
@@ -740,29 +724,27 @@ async def _login_flow(bot: Bot, event: MessageEvent, args: list[str]) -> None:
     msg = f"✅ 账号「{account_name}」登录成功 (UID: {uid})"
     msg += f"，你当前共绑定 {my_count} 个账号"
     if my_count > 1:
-        msg += f"\n单独给这个账号签到：/{command} 签到 {account_name}"
+        msg += f"\n单独给这个账号签到：/{command} run {account_name}"
     await bot.send(event, msg)
 
 
 TOGGLE_TARGETS: dict[str, str] = {
-    "game": "game_checkin", "games": "game_checkin", "游戏": "game_checkin",
-    "游戏签到": "game_checkin", "游戏社区": "game_checkin",
-    "cloud": "cloud_game_checkin", "云游戏": "cloud_game_checkin",
-    "bbs": "bbs_tasks", "米游币": "bbs_tasks", "社区": "bbs_tasks",
-    "社区任务": "bbs_tasks",
+    "game": "game_checkin", "games": "game_checkin",
+    "cloud": "cloud_game_checkin",
+    "bbs": "bbs_tasks",
 }
 
-ON_WORDS = {"on", "1", "true", "开", "开启", "打开", "启用"}
-OFF_WORDS = {"off", "0", "false", "关", "关闭", "禁用"}
+ON_WORDS = {"on", "1", "true"}
+OFF_WORDS = {"off", "0", "false"}
 
 
 async def _handle_toggle(bot: Bot, event: MessageEvent, args: list[str]) -> None:
     if len(args) < 2:
-        await bot.send(event, "用法：/myq 开启|关闭 游戏|云游戏|米游币")
+        await bot.send(event, "用法：/myq toggle <game|cloud|bbs> <on|off>")
         return
     key = TOGGLE_TARGETS.get(_normalize(args[0]))
     if not key:
-        await bot.send(event, f"未知任务「{args[0]}」，可选：游戏 / 云游戏 / 米游币")
+        await bot.send(event, f"未知任务「{args[0]}」，可选：game / cloud / bbs")
         return
     value = _normalize(args[1])
     if value in ON_WORDS:
@@ -770,7 +752,7 @@ async def _handle_toggle(bot: Bot, event: MessageEvent, args: list[str]) -> None
     elif value in OFF_WORDS:
         enable = False
     else:
-        await bot.send(event, f"未知开关值「{args[1]}」，可选：开启 / 关闭")
+        await bot.send(event, f"未知开关值「{args[1]}」，可选：on / off")
         return
 
     runtime = get_runtime()
@@ -796,7 +778,7 @@ async def _handle_delete(bot: Bot, event: MessageEvent, args: list[str]) -> None
     config = runtime.load_config()
     accounts = _user_accounts(config, qq_user_id)
     if not accounts:
-        await bot.send(event, f"你还没有绑定账号，先发送 /{plugin_config_command()} 绑定")
+        await bot.send(event, f"你还没有绑定账号，先发送 /{plugin_config_command()} login")
         return
 
     key = args[0].strip() if args else ""
@@ -820,7 +802,7 @@ async def _handle_delete(bot: Bot, event: MessageEvent, args: list[str]) -> None
         await bot.send(event, f"{exc}\n你的账号：\n{_account_menu(accounts)}")
         return
     if account is None:
-        await bot.send(event, "删除需要指定具体账号，不能是「全部」")
+        await bot.send(event, "删除需要指定具体账号，不能是 all")
         return
 
     _set_pending(
@@ -1035,31 +1017,9 @@ def register_matchers(command: str) -> None:
             return
 
         parts = raw.split()
-        # 去掉「帮我 / 请 / 麻烦」这类口语前缀
-        while parts and _normalize(parts[0]) in ("帮我", "请", "麻烦", "帮忙"):
-            parts = parts[1:]
-        if not parts:
-            await bot.send(event, _help_text(command))
-            return
-
         sub_raw = parts[0]
         sub = _normalize(sub_raw)
         rest = parts[1:]
-
-        # 口语化的开关：开启游戏 / 关闭米游币 / 游戏 开启
-        action_map = {
-            "开启": "on", "打开": "on", "启用": "on",
-            "关闭": "off", "关": "off", "禁用": "off",
-        }
-        if sub in action_map:
-            if not rest:
-                await bot.send(event, "用法：/myq 开启|关闭 游戏|云游戏|米游币")
-                return
-            await _handle_toggle(bot, event, [rest[0], action_map[sub]])
-            return
-        if rest and _normalize(rest[0]) in action_map and sub in TOGGLE_TARGETS:
-            await _handle_toggle(bot, event, [sub, action_map[_normalize(rest[0])]])
-            return
 
         cmd = SUBCOMMAND_ALIASES.get(sub)
         if cmd == "run":
@@ -1099,8 +1059,8 @@ def register_matchers(command: str) -> None:
             await bot.send(
                 event,
                 f"没听懂「{sub_raw}」。\n{hint}"
-                f"常用：/{command} 签到、/{command} 我的账号、"
-                f"/{command} 绑定、/{command} 删除\n"
-                f"发送 /{command} 帮助 查看完整说明",
+                f"常用：/{command} run、/{command} status、"
+                f"/{command} login、/{command} delete\n"
+                f"发送 /{command} help 查看完整说明",
             )
 
