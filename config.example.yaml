@@ -4,9 +4,11 @@
 enable: true
 
 accounts: []
-# 账号凭据（cookie、stoken、云游戏 tokens 等）存储在 data/credentials.yaml 中
+# 扫码登录后，账号凭据（cookie、stoken、云游戏 tokens 等）会直接写入本文件，
+# 保存时权限自动收紧到 600，请勿提交到仓库或公开分享。
 
 storage:
+  # 以下两项仅用于读取旧版 data/credentials.yaml 并自动迁移，迁移完成后可忽略
   data_dir: data
   credentials_file: credentials.yaml
   log_dir: logs
