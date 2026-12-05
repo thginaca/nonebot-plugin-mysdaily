@@ -534,7 +534,7 @@ nonebot_plugin_mysdaily/
 ```
 <bot目录>/data/mysdaily/
 ├── config.yaml
-├── data/credentials.yaml
+├── credentials.yaml
 └── logs/mysdaily.log
 ```
 
@@ -545,7 +545,7 @@ MYSDAILY_CONFIG_PATH=/home/ubuntu/mybot/my_bot/data/mysdaily/config.yaml
 ```
 
 - `config.yaml` 首次启动时自动从 `config.example.yaml` 复制生成
-- `data/credentials.yaml` 存储登录凭证和云游戏 Token，权限自动收紧到 600
+- `credentials.yaml` 存储登录凭证和云游戏 Token，权限自动收紧到 600
 - `config.yaml` 只保存公开配置，**不包含** cookie/stoken 等凭证
 - `logs/mysdaily.log` 记录每次签到的详细输出
 
@@ -583,11 +583,11 @@ schedule:
 
 ### 扫码登录后凭证保存在哪里？
 
-保存在配置文件同级的 `data/credentials.yaml`，文件权限为 600；`config.yaml` 只保存普通设置。
+保存在配置文件同级的 `credentials.yaml`，文件权限为 600；`config.yaml` 只保存普通设置。
 
 ### 为什么 `config.yaml` 里看不到 cookie？
 
-登录凭证会单独保存到 `data/credentials.yaml`，避免日常编辑或分享 `config.yaml` 时泄露账号。
+登录凭证会单独保存到 `credentials.yaml`，避免日常编辑或分享 `config.yaml` 时泄露账号。
 
 ### 怎么备份/迁移？
 

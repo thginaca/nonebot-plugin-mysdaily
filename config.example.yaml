@@ -4,7 +4,7 @@
 enable: true
 
 accounts: []
-# 账号凭据（cookie、stoken、云游戏 tokens 等）存储在 data/credentials.yaml 中，不会写入本文件。
+# 账号凭据（cookie、stoken、云游戏 tokens 等）存储在 credentials.yaml 中，不会写入本文件。
 # 建议通过 .env 的 MYSDAILY_CONFIG_PATH 把配置放到插件目录外，迁移时整个目录一起拷贝。
 
 storage:
